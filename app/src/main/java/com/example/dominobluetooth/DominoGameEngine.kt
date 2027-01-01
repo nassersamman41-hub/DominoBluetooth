@@ -6,7 +6,7 @@ class DominoGameEngine {
     private val board = mutableListOf<DominoTile>()
     private var leftEnd: Int? = null
     private var rightEnd: Int? = null
-    private var players = mutableListOf<PlayerState>()
+    private val players = mutableListOf<PlayerState>()
     private var currentTurnIndex = 0
     private var settings = GameSettings()
     private var gameOver = false
@@ -15,28 +15,30 @@ class DominoGameEngine {
     fun startNewGame(newSettings: GameSettings) {
         settings = newSettings
         board.clear()
+        players.clear()
         leftEnd = null
         rightEnd = null
         gameOver = false
 
-        val maxPip = if (settings.doubleSixSet) 6 else 9
+        val maxPip = if (settings.doubleSixSet) 6 else 4
         val deck = mutableListOf<DominoTile>()
         for (i in 0..maxPip) {
             for (j in i..maxPip) {
                 deck.add(DominoTile(i, j))
             }
         }
+
         deck.shuffle(Random(System.currentTimeMillis()))
 
         val count = settings.playersCount.coerceIn(2, 4)
         val tilesPerPlayer = if (settings.doubleSixSet) 7 else 5
-        players = MutableList(count) { idx ->
+        for (idx in 0 until count) {
             val name = if (idx == 0) settings.playerName else "Bot ${idx + 1}"
             val hand = mutableListOf<DominoTile>()
             repeat(tilesPerPlayer) {
                 if (deck.isNotEmpty()) hand.add(deck.removeAt(0))
             }
-            PlayerState(id = idx, name = name, score = 0, tiles = hand)
+            players.add(PlayerState(id = idx, name = name, score = 0, tiles = hand))
         }
 
         currentTurnIndex = 0
@@ -58,41 +60,37 @@ class DominoGameEngine {
             leftEnd = actualTile.left
             rightEnd = actualTile.right
             player.tiles.removeAt(handIndex)
-        } else {
-            val lEnd = leftEnd ?: return false
-            val rEnd = rightEnd ?: return false
-            val canLeft = actualTile.matches(lEnd)
-            val canRight = actualTile.matches(rEnd)
-            if (!canLeft && !canRight) return false
-
-            val useLeft = playOnLeft ?: canLeft
-            if (useLeft && canLeft) {
-                val oriented = if (actualTile.right == lEnd) actualTile else actualTile.flip()
-                board.add(0, oriented)
-                leftEnd = oriented.left
-                player.tiles.removeAt(handIndex)
-            } else if (canRight) {
-                val oriented = if (actualTile.left == rEnd) actualTile else actualTile.flip()
-                board.add(oriented)
-                rightEnd = oriented.right
-                player.tiles.removeAt(handIndex)
-            } else {
-                return false
-            }
-        }
-
-        if (player.tiles.isEmpty()) {
-            awardRoundPoints(playerIndex)
+            advanceTurn()
             return true
         }
 
-        advanceTurn()
-        return true
-    }
+        val lEnd = leftEnd ?: return false
+        val rEnd = rightEnd ?: return false
+        val canLeft = actualTile.matches(lEnd)
+        val canRight = actualTile.matches(rEnd)
+        if (!canLeft && !canRight) return false
 
-    fun passTurn(playerIndex: Int): Boolean {
-        if (gameOver || playerIndex != currentTurnIndex) return false
-        statusText = "${players[playerIndex].name} passed"
+        val useLeft = playOnLeft ?: canLeft
+        if (useLeft && canLeft) {
+            val oriented = if (actualTile.right == lEnd) actualTile else actualTile.flip()
+            board.add(0, oriented)
+            leftEnd = oriented.left
+            player.tiles.removeAt(handIndex)
+        } else if (canRight) {
+            val oriented = if (actualTile.left == rEnd) actualTile else actualTile.flip()
+            board.add(oriented)
+            rightEnd = oriented.right
+            player.tiles.removeAt(handIndex)
+        } else {
+            return false
+        }
+
+        if (player.tiles.isEmpty()) {
+            gameOver = true
+            statusText = "Winner: ${player.name}"
+            return true
+        }
+
         advanceTurn()
         return true
     }
@@ -103,36 +101,11 @@ class DominoGameEngine {
         statusText = "Turn: ${players[currentTurnIndex].name}"
     }
 
-    private fun awardRoundPoints(winnerIndex: Int) {
-        val sumOthers = players.filterIndexed { i, _ -> i != winnerIndex }
-            .sumOf { p -> p.tiles.sumOf { it.left + it.right } }
-        players[winnerIndex].score += sumOthers
-        if (players[winnerIndex].score >= settings.maxScore) {
-            gameOver = true
-            statusText = "Winner: ${players[winnerIndex].name} (${players[winnerIndex].score} pts)"
-        } else {
-            statusText = "Round won by ${players[winnerIndex].name} (+$sumOthers)"
-        }
-    }
-
-    fun snapshot(): GameSnapshot = GameSnapshot(
-        board = board.toList(),
-        leftEnd = leftEnd,
-        rightEnd = rightEnd,
-        currentTurnIndex = currentTurnIndex,
-        players = players.map { it.copy(tiles = it.tiles.toMutableList()) },
-        statusText = statusText,
-        gameOver = gameOver
-    )
-
-    fun applySnapshot(snap: GameSnapshot) {
-        board.clear()
-        board.addAll(snap.board)
-        leftEnd = snap.leftEnd
-        rightEnd = snap.rightEnd
-        currentTurnIndex = snap.currentTurnIndex
-        players = snap.players.map { it.copy(tiles = it.tiles.toMutableList()) }.toMutableList()
-        statusText = snap.statusText
-        gameOver = snap.gameOver
-    }
+    fun getBoard(): List<DominoTile> = board.toList()
+    fun getPlayers(): List<PlayerState> = players.toList()
+    fun getLeftEnd(): Int? = leftEnd
+    fun getRightEnd(): Int? = rightEnd
+    fun getCurrentTurnIndex(): Int = currentTurnIndex
+    fun isGameOver(): Boolean = gameOver
+    fun getStatusText(): String = statusText
 }
