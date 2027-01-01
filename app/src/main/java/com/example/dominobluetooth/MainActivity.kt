@@ -7,10 +7,14 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,9 +41,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cheatTapZone: View
 
     private val engine = DominoGameEngine()
-    private lateinit var btManager: BluetoothGameManager
+    private var btManager: BluetoothGameManager? = null
+    private var btConnected = false
 
-    private var settings = GameSettings()
+    private val botHandler = Handler(Looper.getMainLooper())
+    private val botRunnable = object : Runnable {
+        override fun run() {
+            stepBotsIfNeeded()
+        }
+    }
+
+    private var settings = GameSettings(networkEnabled = false)
     private var role = PlayerRole.HOST
     private var localPlayerIndex = 0
     private val tapTimestamps = ArrayDeque<Long>()
@@ -58,7 +70,7 @@ class MainActivity : AppCompatActivity() {
     private val enableBtLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        if (btManager.isBluetoothEnabled()) {
+        if (btManager?.isBluetoothEnabled() == true) {
             showBluetoothDialog()
         }
     }
@@ -79,17 +91,119 @@ class MainActivity : AppCompatActivity() {
         cheatOverlay = findViewById(R.id.cheatOverlay)
         cheatTapZone = findViewById(R.id.cheatTapZone)
 
-        btManager = BluetoothGameManager(
+        ensureHorizontalScrollForPlayerHand()
+
+        val manager = BluetoothGameManager(
             context = this,
             onMessageReceived = { msg -> runOnUiThread { handleNetworkMessage(msg) } },
-            onStatusChanged = { status -> runOnUiThread { tvStatus.text = status } }
+            onStatusChanged = { status ->
+                runOnUiThread {
+                    tvStatus.text = status
+                    if (status.contains("connected", ignoreCase = true) ||
+                        status.contains("host", ignoreCase = true)
+                    ) {
+                        btConnected = true
+                    } else if (status.contains("disconnected", ignoreCase = true) ||
+                        status.contains("failed", ignoreCase = true)
+                    ) {
+                        btConnected = false
+                    }
+                }
+            }
         )
+        btManager = manager
 
         setupCheatTapZone()
         setupButtons()
 
+        startMatch()
+    }
+
+    private fun ensureHorizontalScrollForPlayerHand() {
+        val parent = layoutPlayerHand.parent
+        if (parent is LinearLayout && parent !is HorizontalScrollView) {
+            val idx = parent.indexOfChild(layoutPlayerHand)
+            val lp = layoutPlayerHand.layoutParams
+            parent.removeViewAt(idx)
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            layoutPlayerHand.orientation = LinearLayout.HORIZONTAL
+            layoutPlayerHand.gravity = Gravity.CENTER_VERTICAL
+            scroll.addView(layoutPlayerHand, lp ?: LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            parent.addView(scroll, idx)
+        }
+    }
+
+    private fun startMatch() {
+        botHandler.removeCallbacks(botRunnable)
         engine.startNewGame(settings)
-        renderSnapshot(engine.snapshot())
+        val snap = engine.snapshot()
+        renderSnapshot(snap)
+        syncIfConnected(snap)
+        scheduleBotCheck(450L)
+    }
+
+    private fun scheduleBotCheck(delayMs: Long = 650L) {
+        botHandler.removeCallbacks(botRunnable)
+        botHandler.postDelayed(botRunnable, delayMs)
+    }
+
+    private fun stepBotsIfNeeded() {
+        if (role == PlayerRole.PLAYER && btConnected) return
+        val snap = engine.snapshot()
+        if (snap.gameOver || snap.players.isEmpty()) return
+
+        val turnIdx = snap.currentTurnIndex.coerceIn(0, snap.players.lastIndex)
+        val isLocalHumanTurn = (role != PlayerRole.SPECTATOR) && (turnIdx == localPlayerIndex)
+        if (isLocalHumanTurn) return
+
+        val botPlayer = snap.players[turnIdx]
+        val playable = findPlayableMove(botPlayer.tiles, snap.leftEnd, snap.rightEnd)
+        if (playable != null) {
+            val (tile, playLeft) = playable
+            engine.playTile(turnIdx, tile, playLeft)
+        } else {
+            engine.passTurn(turnIdx)
+        }
+
+        val updated = engine.snapshot()
+        renderSnapshot(updated)
+        syncIfConnected(updated)
+
+        if (!updated.gameOver) {
+            scheduleBotCheck(700L)
+        }
+    }
+
+    private fun findPlayableMove(
+        hand: List<DominoTile>,
+        leftEnd: Int?,
+        rightEnd: Int?
+    ): Pair<DominoTile, Boolean?>? {
+        if (hand.isEmpty()) return null
+        if (leftEnd == null || rightEnd == null) {
+            val doubleFirst = hand.firstOrNull { it.left == it.right }
+            return (doubleFirst ?: hand.first()) to null
+        }
+        for (tile in hand) {
+            if (tile.matches(leftEnd)) return tile to true
+            if (tile.matches(rightEnd)) return tile to false
+        }
+        return null
+    }
+
+    private fun syncIfConnected(snap: GameSnapshot) {
+        if (settings.networkEnabled && btConnected) {
+            btManager?.sendMessage(encodeSnapshot(snap))
+        }
     }
 
     private fun setupCheatTapZone() {
@@ -141,15 +255,17 @@ class MainActivity : AppCompatActivity() {
             if (engine.passTurn(localPlayerIndex)) {
                 val snap = engine.snapshot()
                 renderSnapshot(snap)
-                if (settings.networkEnabled) {
-                    btManager.sendMessage(encodeSnapshot(snap))
-                }
+                syncIfConnected(snap)
+                scheduleBotCheck(650L)
+            } else {
+                Toast.makeText(this, "Not your turn", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun ensureBluetoothPermissionsAndOpen() {
-        if (!btManager.isBluetoothAvailable()) {
+        val manager = btManager ?: return
+        if (!manager.isBluetoothAvailable()) {
             Toast.makeText(this, "Bluetooth not supported", Toast.LENGTH_SHORT).show()
             return
         }
@@ -168,7 +284,7 @@ class MainActivity : AppCompatActivity() {
             permissionLauncher.launch(missing.toTypedArray())
             return
         }
-        if (!btManager.isBluetoothEnabled()) {
+        if (!manager.isBluetoothEnabled()) {
             enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             return
         }
@@ -176,24 +292,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showBluetoothDialog() {
-        val devices = btManager.getPairedDevices()
+        val manager = btManager ?: return
+        val devices = manager.getPairedDevices()
         val labels = mutableListOf("Host Game (Server)")
         devices.forEach { labels.add("Join: ${it.name ?: it.address}") }
 
         AlertDialog.Builder(this)
             .setTitle("Bluetooth Multiplayer")
             .setItems(labels.toTypedArray()) { _, which ->
+                settings = settings.copy(networkEnabled = true)
+                btConnected = true
                 if (which == 0) {
                     role = PlayerRole.HOST
                     localPlayerIndex = 0
-                    btManager.startHostServer()
+                    manager.startHostServer()
                     val snap = engine.snapshot()
-                    btManager.sendMessage(encodeSnapshot(snap))
+                    manager.sendMessage(encodeSnapshot(snap))
+                    scheduleBotCheck(500L)
                 } else {
+                    botHandler.removeCallbacks(botRunnable)
                     val device = devices[which - 1]
                     role = PlayerRole.PLAYER
                     localPlayerIndex = 1
-                    btManager.connectToDevice(device)
+                    manager.connectToDevice(device)
                 }
             }
             .setNegativeButton("Close", null)
@@ -207,19 +328,14 @@ class MainActivity : AppCompatActivity() {
             "Role: Host",
             "Role: Player",
             "Role: Spectator",
-            "Toggle Double-6 / Double-9",
+            "Toggle Double-6 / Double-4",
             "Toggle Network Sync (${if (settings.networkEnabled) "ON" else "OFF"})"
         )
         AlertDialog.Builder(this)
             .setTitle("Game Menu")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        engine.startNewGame(settings)
-                        val snap = engine.snapshot()
-                        renderSnapshot(snap)
-                        if (settings.networkEnabled) btManager.sendMessage(encodeSnapshot(snap))
-                    }
+                    0 -> startMatch()
                     1 -> {
                         val input = EditText(this)
                         input.setText(settings.playerName)
@@ -229,20 +345,38 @@ class MainActivity : AppCompatActivity() {
                             .setPositiveButton("Save") { _, _ ->
                                 val name = input.text.toString().trim().ifEmpty { "Player" }
                                 settings = settings.copy(playerName = name)
-                                engine.startNewGame(settings)
-                                renderSnapshot(engine.snapshot())
+                                startMatch()
                             }
                             .show()
                     }
-                    2 -> role = PlayerRole.HOST
-                    3 -> role = PlayerRole.PLAYER
-                    4 -> role = PlayerRole.SPECTATOR
-                    5 -> {
-                        settings = settings.copy(doubleSixSet = !settings.doubleSixSet)
-                        engine.startNewGame(settings)
+                    2 -> {
+                        role = PlayerRole.HOST
+                        localPlayerIndex = 0
+                        renderSnapshot(engine.snapshot())
+                        scheduleBotCheck(400L)
+                    }
+                    3 -> {
+                        role = PlayerRole.PLAYER
                         renderSnapshot(engine.snapshot())
                     }
-                    6 -> settings = settings.copy(networkEnabled = !settings.networkEnabled)
+                    4 -> {
+                        role = PlayerRole.SPECTATOR
+                        renderSnapshot(engine.snapshot())
+                        scheduleBotCheck(400L)
+                    }
+                    5 -> {
+                        settings = settings.copy(doubleSixSet = !settings.doubleSixSet)
+                        startMatch()
+                    }
+                    6 -> {
+                        val next = !settings.networkEnabled
+                        settings = settings.copy(networkEnabled = next)
+                        if (!next) {
+                            btConnected = false
+                            btManager?.stopAll()
+                            scheduleBotCheck(400L)
+                        }
+                    }
                 }
             }
             .show()
@@ -251,13 +385,12 @@ class MainActivity : AppCompatActivity() {
     private fun renderSnapshot(snap: GameSnapshot) {
         tvStatus.text = "${snap.statusText} | Role: $role"
 
-        val boardText = if (snap.board.isEmpty()) {
-            "[ Board Empty ]"
+        if (snap.board.isEmpty()) {
+            tvBoard.visibility = View.VISIBLE
+            tvBoard.text = "[ Board Empty ]"
         } else {
-            "Ends: [${snap.leftEnd ?: "-"}] ... [${snap.rightEnd ?: "-"}]\n\n" +
-                snap.board.joinToString(" ") { it.toString() }
+            tvBoard.visibility = View.GONE
         }
-        tvBoard.text = boardText
 
         layoutTopHand.removeAllViews()
         layoutLeftHand.removeAllViews()
@@ -267,28 +400,40 @@ class MainActivity : AppCompatActivity() {
         val players = snap.players
         if (players.isNotEmpty()) {
             val me = players.getOrElse(localPlayerIndex) { players.first() }
+            val isMyTurn = (role != PlayerRole.SPECTATOR) &&
+                (snap.currentTurnIndex == localPlayerIndex) && !snap.gameOver
             tvBottomPlayer.text = "${me.name} (${me.score} pts) - ${me.tiles.size} tiles"
+
             me.tiles.forEach { tile ->
-                val btn = Button(this).apply {
-                    text = tile.toString()
-                    textSize = 12f
-                    setBackgroundColor(Color.parseColor("#EFE5B5"))
-                    setTextColor(Color.parseColor("#1B1D16"))
+                val canPlay = isMyTurn && (
+                    (snap.leftEnd == null && snap.rightEnd == null) ||
+                        (snap.leftEnd != null && tile.matches(snap.leftEnd)) ||
+                        (snap.rightEnd != null && tile.matches(snap.rightEnd))
+                    )
+                val tileView = DominoTileView(this).apply {
+                    setTile(
+                        left = tile.left,
+                        right = tile.right,
+                        horizontal = false,
+                        faceDown = false,
+                        selected = canPlay
+                    )
+                    alpha = if (canPlay) 1f else 0.78f
                     val lp = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     )
-                    lp.setMargins(4, 0, 4, 0)
+                    lp.setMargins(8, 4, 8, 4)
                     layoutParams = lp
                     setOnClickListener { onTileClicked(tile) }
                 }
-                layoutPlayerHand.addView(btn)
+                layoutPlayerHand.addView(tileView)
             }
 
             if (players.size >= 2) {
                 val top = players[(localPlayerIndex + 2) % players.size]
                 tvTopPlayer.text = "${top.name}: ${top.tiles.size} tiles (${top.score} pts)"
-                repeat(top.tiles.size.coerceAtMost(8)) { addBackTile(layoutTopHand, true) }
+                repeat(top.tiles.size.coerceAtMost(7)) { addBackTile(layoutTopHand, true) }
             }
             if (players.size >= 3) {
                 val left = players[(localPlayerIndex + 1) % players.size]
@@ -299,15 +444,47 @@ class MainActivity : AppCompatActivity() {
                 repeat(right.tiles.size.coerceAtMost(6)) { addBackTile(layoutRightHand, false) }
             }
         }
+
+        renderBoardTiles(snap)
+    }
+
+    private fun renderBoardTiles(snap: GameSnapshot) {
+        val boardContainer = findViewById<LinearLayout?>(
+            resources.getIdentifier("layoutBoardTiles", "id", packageName)
+        )
+        if (boardContainer == null) {
+            if (snap.board.isNotEmpty()) {
+                tvBoard.visibility = View.VISIBLE
+                tvBoard.setTextColor(Color.parseColor("#EFE5B5"))
+                tvBoard.text = "${snap.leftEnd ?: "-"}  ...  ${snap.rightEnd ?: "-"}  (${snap.board.size})"
+            }
+            return
+        }
+        boardContainer.removeAllViews()
+        snap.board.forEach { tile ->
+            val v = DominoTileView(this).apply {
+                setTile(left = tile.left, right = tile.right, horizontal = true, faceDown = false)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                lp.setMargins(4, 2, 4, 2)
+                layoutParams = lp
+            }
+            boardContainer.addView(v)
+        }
     }
 
     private fun addBackTile(parent: LinearLayout, horizontal: Boolean) {
-        val v = View(this).apply {
-            setBackgroundColor(Color.parseColor("#8A8348"))
-            val w = if (horizontal) 26 else 34
-            val h = if (horizontal) 36 else 24
-            val lp = LinearLayout.LayoutParams(w, h)
-            lp.setMargins(3, 3, 3, 3)
+        val v = DominoTileView(this).apply {
+            setTile(left = 0, right = 0, horizontal = horizontal, faceDown = true)
+            scaleX = 0.42f
+            scaleY = 0.42f
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.setMargins(-26, -34, -26, -34)
             layoutParams = lp
         }
         parent.addView(v)
@@ -344,9 +521,8 @@ class MainActivity : AppCompatActivity() {
         }
         val snap = engine.snapshot()
         renderSnapshot(snap)
-        if (settings.networkEnabled) {
-            btManager.sendMessage(encodeSnapshot(snap))
-        }
+        syncIfConnected(snap)
+        scheduleBotCheck(650L)
     }
 
     private fun encodeSnapshot(snap: GameSnapshot): String {
@@ -426,13 +602,17 @@ class MainActivity : AppCompatActivity() {
             )
             engine.applySnapshot(snap)
             renderSnapshot(snap)
+            if (role == PlayerRole.HOST) {
+                scheduleBotCheck(650L)
+            }
         } catch (_: Exception) {
             // Ignore malformed peer packets
         }
     }
 
     override fun onDestroy() {
+        botHandler.removeCallbacks(botRunnable)
         super.onDestroy()
-        btManager.stopAll()
+        btManager?.stopAll()
     }
 }
