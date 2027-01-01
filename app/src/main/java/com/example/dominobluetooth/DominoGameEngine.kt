@@ -2,17 +2,6 @@ package com.example.dominobluetooth
 
 import kotlin.random.Random
 
-data class GameSnapshot(
-    val board: List<DominoTile>,
-    val leftEnd: Int?,
-    val rightEnd: Int?,
-    val players: List<PlayerState>,
-    val currentTurnIndex: Int,
-    val settings: GameSettings,
-    val gameOver: Boolean,
-    val statusText: String
-)
-
 class DominoGameEngine {
     private val board = mutableListOf<DominoTile>()
     private var leftEnd: Int? = null
@@ -104,6 +93,11 @@ class DominoGameEngine {
 
         advanceTurn()
         return true
+    }
+
+    fun passTurn() {
+        if (gameOver) return
+        advanceTurn()
     }
 
     private fun advanceTurn() {
