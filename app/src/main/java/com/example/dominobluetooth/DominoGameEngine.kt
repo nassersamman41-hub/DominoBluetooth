@@ -95,9 +95,11 @@ class DominoGameEngine {
         return true
     }
 
-    fun passTurn() {
-        if (gameOver) return
+    fun passTurn(playerIndex: Int? = null): Boolean {
+        if (gameOver) return false
+        if (playerIndex != null && playerIndex != currentTurnIndex) return false
         advanceTurn()
+        return true
     }
 
     private fun advanceTurn() {
@@ -120,7 +122,6 @@ class DominoGameEngine {
         rightEnd = rightEnd,
         players = players.map { p -> p.copy(tiles = p.tiles.toMutableList()) },
         currentTurnIndex = currentTurnIndex,
-        settings = settings,
         gameOver = gameOver,
         statusText = statusText
     )
@@ -133,7 +134,6 @@ class DominoGameEngine {
         players.clear()
         players.addAll(snap.players.map { p -> p.copy(tiles = p.tiles.toMutableList()) })
         currentTurnIndex = snap.currentTurnIndex
-        settings = snap.settings
         gameOver = snap.gameOver
         statusText = snap.statusText
     }
