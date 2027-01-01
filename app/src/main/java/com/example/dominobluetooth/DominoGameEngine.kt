@@ -2,6 +2,17 @@ package com.example.dominobluetooth
 
 import kotlin.random.Random
 
+data class GameSnapshot(
+    val board: List<DominoTile>,
+    val leftEnd: Int?,
+    val rightEnd: Int?,
+    val players: List<PlayerState>,
+    val currentTurnIndex: Int,
+    val settings: GameSettings,
+    val gameOver: Boolean,
+    val statusText: String
+)
+
 class DominoGameEngine {
     private val board = mutableListOf<DominoTile>()
     private var leftEnd: Int? = null
@@ -108,4 +119,28 @@ class DominoGameEngine {
     fun getCurrentTurnIndex(): Int = currentTurnIndex
     fun isGameOver(): Boolean = gameOver
     fun getStatusText(): String = statusText
+
+    fun snapshot(): GameSnapshot = GameSnapshot(
+        board = board.toList(),
+        leftEnd = leftEnd,
+        rightEnd = rightEnd,
+        players = players.map { p -> p.copy(tiles = p.tiles.toMutableList()) },
+        currentTurnIndex = currentTurnIndex,
+        settings = settings,
+        gameOver = gameOver,
+        statusText = statusText
+    )
+
+    fun applySnapshot(snap: GameSnapshot) {
+        board.clear()
+        board.addAll(snap.board)
+        leftEnd = snap.leftEnd
+        rightEnd = snap.rightEnd
+        players.clear()
+        players.addAll(snap.players.map { p -> p.copy(tiles = p.tiles.toMutableList()) })
+        currentTurnIndex = snap.currentTurnIndex
+        settings = snap.settings
+        gameOver = snap.gameOver
+        statusText = snap.statusText
+    }
 }
